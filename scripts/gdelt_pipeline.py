@@ -29,6 +29,7 @@ BASE = os.environ.get("GDELT_BASE", "http://data.gdeltproject.org/gdeltv2")
 OUT = os.environ.get("OUT_FILE", "events.json")
 BACKFILL_HOURS = int(os.environ.get("BACKFILL_HOURS", "72"))
 MAX_FILES_PER_RUN = int(os.environ.get("MAX_FILES_PER_RUN", "400"))
+FEED_VERSION = 2  # bump to rebuild the feed from scratch after filter changes
 KEEP_DAYS = 30
 MAX_EVENTS = 6000
 csv.field_size_limit(10_000_000)
@@ -40,7 +41,7 @@ C = dict(id=0, a1name=6, a2name=16, isroot=25, code=26, base=27, root=28, quad=2
 
 # FIPS country codes per theatre (+ an optional bounding box for big countries)
 THEATRES = {
-    "ukraine": {"cc": {"UP"}, "extra": {"RS": (30.0, 43.0, 48.5, 56.5)}},
+    "ukraine": {"cc": {"UP"}, "extra": {"RS": (30.0, 43.0, 41.0, 56.0)}},  # western Russia: border regions, Crimea, Moscow
     "mideast": {"cc": {"IS", "GZ", "WE", "LE", "SY", "IZ", "IR", "JO"}},
     "redsea": {"cc": {"YM"}, "sea": (36.0, 10.0, 52.0, 21.0)},
     "eafrica": {"cc": {"SU", "OD", "SO", "CG", "ET", "ER"}},
@@ -82,6 +83,10 @@ VERB = {
     "airdefence": "Air defence activity reported", "explosion": "Explosion reported", "humanitarian": "Civilian harm reported",
 }
 ACRONYMS = {"rsf", "saf", "idf", "uk", "us", "un", "uav", "isis", "irgc", "hts", "sdf", "nato", "eu", "pkk"}
+# Article types that mention violence without reporting a specific new incident
+NOT_INCIDENT = re.compile(r"opinion|analysis|commentary|editorial|column|podcast|review|interview|explainer|anniversar|years-after|year-after|obituar|history|book|film|movie|documentary|tv-|sport|football|election|summit|peace-plan|ceasefire-talks|negotiat|sanction|economy|market|stocks|oil-price|fears|worry|warns|could|would|should|why-|how-|what-|who-|quiz|recap|week-in", re.I)
+# A single-source report must look like an incident report
+VIOLENT = re.compile(r"strike|attack|kill|dead|death|shell|drone|missile|rocket|clash|fight|bomb|explos|blast|raid|offensive|assault|shot|shoot|wound|injur|casualt|troops|front|battle|siege|ambush|intercept|militant|rebel|insurgent|captur|advance|retake|seize|gunmen|massacre", re.I)
 STOP = {"html", "htm", "php", "aspx", "amp", "index", "news", "article", "story", "world", "en", "www"}
 
 
@@ -188,7 +193,16 @@ def extract(blob):
         cat = category_for(r[C["code"]])
         if not cat:
             continue
+        nsrc = int(r[C["sources"]] or 1)
+        # The article's main (root) event, or something several outlets reported
+        if r[C["isroot"]] != "1" and nsrc < 2:
+            continue
         url = r[C["url"]].strip()
+        path = urlparse(url).path
+        if NOT_INCIDENT.search(path):
+            continue
+        if nsrc < 2 and not VIOLENT.search(path):
+            continue
         low = url.lower()
         for kw, kcat in KEYWORDS:
             if kw in low:
@@ -269,6 +283,9 @@ def main():
                 prev = json.load(f)
         except Exception as e:  # noqa: BLE001
             log("could not read previous events.json:", e)
+    if prev.get("v") != FEED_VERSION:
+        log("feed format changed: rebuilding from scratch")
+        prev = {"events": [], "lastFile": None}
     existing = []
     for ev in prev.get("events", []):
         ev = dict(ev)
@@ -315,6 +332,7 @@ def main():
         c["articles"] = e["_articles"]
         clean.append(c)
     out = {
+        "v": FEED_VERSION,
         "source": "GDELT Project 2.0 Event Database (automated news coding), filtered by Meridian Watch",
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "lastFile": done,
