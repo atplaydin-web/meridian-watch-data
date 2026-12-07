@@ -29,7 +29,7 @@ BASE = os.environ.get("GDELT_BASE", "http://data.gdeltproject.org/gdeltv2")
 OUT = os.environ.get("OUT_FILE", "events.json")
 BACKFILL_HOURS = int(os.environ.get("BACKFILL_HOURS", "72"))
 MAX_FILES_PER_RUN = int(os.environ.get("MAX_FILES_PER_RUN", "400"))
-FEED_VERSION = 2  # bump to rebuild the feed from scratch after filter changes
+FEED_VERSION = 3  # bump to rebuild the feed from scratch after filter changes
 KEEP_DAYS = 30
 MAX_EVENTS = 6000
 csv.field_size_limit(10_000_000)
@@ -144,6 +144,10 @@ def slug_title(url):
     words = [w for w in best.split() if w.lower() not in STOP]
     if len(words) < 5:
         return None
+    words = [w for w in words if not re.fullmatch(r"[\d.]*\d[\d.]*\.[\d.]+", w)]  # 1.500773600 style ids
+    # "Yemen S Houthis" -> "Yemen's Houthis"
+    joined = re.sub(r"\b(\w+) s\b", r"\1's", " ".join(words))
+    words = joined.split()
     while words and re.fullmatch(r"\d+", words[-1]):
         words.pop()
     if len(words) < 5:
@@ -322,6 +326,28 @@ def main():
     def keep(e):
         return len(e["_domains"]) >= 2 or iso(e["time"]) >= two_days
     events = [e for e in events if keep(e)]
+    # One story, one pin: the same headline coded at several places keeps its best-sourced location
+    best = {}
+    for e in events:
+        norm = re.sub(r"[^a-z]", "", e["title"].lower())[:48]
+        if e["title"].startswith(tuple(VERB.values())):
+            norm = e["_key"]  # template titles are per place already
+        day = iso(e["time"]).strftime("%Y%m%d")
+        k = (e["theatre"], norm, day)
+        cur = best.get(k)
+        if cur is None:
+            best[k] = e
+            continue
+        win, lose = (e, cur) if (len(e["_domains"]), e["precision"] == "exact") > (len(cur["_domains"]), cur["precision"] == "exact") else (cur, e)
+        for src in lose["sources"]:
+            if src["name"] not in win["_domains"]:
+                win["_domains"].append(src["name"])
+                if len(win["sources"]) < 6:
+                    win["sources"].append(src)
+        win["_articles"] += lose["_articles"]
+        win["confidence"] = confidence(len(win["_domains"]), win["_articles"], win["precision"] == "approx")
+        best[k] = win
+    events = list(best.values())
     events.sort(key=lambda e: e["time"], reverse=True)
     events = events[:MAX_EVENTS]
 
