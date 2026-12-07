@@ -1,0 +1,44 @@
+name: Update live event feed
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Get the current feed
+        run: |
+          git fetch origin data --depth=1 || true
+          git show origin/data:events.json > events.json 2>/dev/null || rm -f events.json
+          ls -la events.json 2>/dev/null || echo "No feed yet - first run backfills 72 hours"
+
+      - name: Process new GDELT files
+        run: python scripts/gdelt_pipeline.py
+
+      - name: Publish to the data branch
+        run: |
+          mkdir -p /tmp/out && cp events.json /tmp/out/
+          cd /tmp/out
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add events.json
+          git commit -q -m "Feed update $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
